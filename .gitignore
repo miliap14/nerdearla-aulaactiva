@@ -1,0 +1,63 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Archivos de entorno local
+.env
+.env.local
+.env.*.local
+
+# Dependencias y archivos de compilación
+node_modules
+dist
+dist-ssr
+*.local
+
+# Archivos de caché
+.DS_Store
+.npm
+.yarn-integrity
+.pnpm-store
+.vite
+.next
+.nuxt
+.svelte-kit
+.vercel
+.netlify
+
+# Reportes de pruebas y cobertura
+/coverage
+.nyc_output
+
+# Archivos del editor
+.idea
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Archivos de configuración de Tailwind CSS (opcional, si se autogeneran)
+tailwind.config.cjs.old
+
+# Archivos de sistema operativo
+Thumbs.db
+ehthumbs.db
+
+# Archivos de TypeScript
+*.tsbuildinfo
+
+# Archivos de Yarn (si usas Berry)
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
