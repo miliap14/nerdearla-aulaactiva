@@ -1,11 +1,26 @@
 import React from 'react';
 
-const RoleTabs: React.FC<{ activeRole: string; setActiveRole: (role: string) => void }> = ({ activeRole, setActiveRole }) => {
-  const roles = ['coordinador', 'profesor', 'alumno'];
+interface RoleTabsProps {
+  activeRole: string;
+  setActiveRole: (role: string) => void;
+  userRole: string; // New prop for the current user's role
+}
+
+const RoleTabs: React.FC<RoleTabsProps> = ({ activeRole, setActiveRole, userRole }) => {
+  let visibleRoles: string[] = [];
+
+  if (userRole === 'profesor') {
+    visibleRoles = ['coordinador', 'profesor']; // Professor can see both
+  } else if (userRole === 'alumno') {
+    visibleRoles = ['alumno'];
+  } else {
+    visibleRoles = ['alumno']; // Default to alumno if role is not recognized
+  }
+
   return (
     <nav className="bg-gray-50 p-4 shadow-sm">
       <div className="flex justify-center space-x-4">
-        {roles.map((role) => (
+        {visibleRoles.map((role) => (
           <button
             key={role}
             onClick={() => setActiveRole(role)}

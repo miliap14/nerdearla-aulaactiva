@@ -9,21 +9,13 @@ export async function generateMicroChallenges(taskTitle: string, taskDescription
   const apiKey = "AIzaSyBFAtsW_38Up-0UFVP0vK7PZ6fUyjKMUFM";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
 
-  const prompt = `
-    Tu rol es ser un asistente pedagógico para la ONG Semillero Digital.
-    Descompón la siguiente tarea principal en 5 micro-desafíos diarios, concisos y accionables para un alumno.
-    El objetivo es evitar la procrastinación. Asigna 20 XP a cada desafío.
-    Responde únicamente con un objeto JSON válido que sea un array de objetos, donde cada objeto tenga las claves "titulo" y "xp". No incluyas "```json" ni nada más.
-
-    Tarea Principal: "${taskTitle}"
-    Descripción: "${taskDescription}"
-
-    Ejemplo de respuesta:
-    [
-      {"titulo": "Investigar 3 ONGs similares y escribir 1 párrafo sobre cada una.", "xp": 20},
-      {"titulo": "Definir el público objetivo de la ONG en 5 puntos clave.", "xp": 20}
-    ]
-  `;
+  const prompt = "Tu rol es ser un asistente pedagógico para la ONG Semillero Digital. " +
+    "Descompón la siguiente tarea principal en 5 micro-desafíos diarios, concisos y accionables para un alumno. " +
+    "El objetivo es evitar la procrastinación. Asigna 20 XP a cada desafío. " +
+    "Responde únicamente con un objeto JSON válido que sea un array de objetos, donde cada objeto tenga las claves \"titulo\" y \"xp\". " +
+    "No incluyas bloques de código markdown (```json) ni nada más. " +
+    `Tarea Principal: "${taskTitle}" ` +
+    `Descripción: "${taskDescription}"`;
 
   try {
     const response = await fetch(url, {
@@ -43,10 +35,7 @@ export async function generateMicroChallenges(taskTitle: string, taskDescription
     const result = await response.json();
     const jsonString = result.candidates[0].content.parts[0].text;
 
-    // Limpiar la respuesta por si Gemini devuelve markdown
-    const cleanedJsonString = jsonString.replace(/```json/g, '').replace(/```/g, '').trim();
-
-    return JSON.parse(cleanedJsonString);
+    return JSON.parse(jsonString); // Expecting pure JSON, no need to clean
   } catch (error) {
     console.error("No se pudieron generar los desafíos:", error);
     // Devolver un array vacío o de error en caso de fallo
