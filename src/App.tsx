@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import Header from './components/Header.tsx';
 import RoleTabs from './components/RoleTabs.tsx';
 import CoordinadorView from './views/CoordinadorView.tsx';
@@ -7,6 +8,7 @@ import AlumnoView from './views/AlumnoView.tsx';
 import { supabase } from './lib/supabaseClient.ts';
 import { Session, User } from '@supabase/supabase-js';
 
+// --- INTERFACES ---
 interface CurrentUser {
   id: string;
   full_name: string;
@@ -52,299 +54,272 @@ export interface SupabaseProfile {
   updated_at: string;
   full_name: string;
   avatar_url: string;
-  role: string;
-}
-
-export interface SupabaseAssignment {
-  id: string;
-  course_id: string;
-  title: string;
-  description: string;
-}
-
-export interface SupabaseMicroChallenge {
-  id: number;
-  assignment_id: string;
-  title: string;
+  email: string;
+  system_role: 'alumno' | 'profesor' | 'coordinador';
+  streak: number;
   xp: number;
-  created_at: string;
 }
 
-export interface SupabaseStudentProgress {
-  id: number;
-  student_id: string; // This references profiles(id)
-  challenge_id: number;
-  completed_at: string | null;
-  status: 'pending' | 'completed';
-}
-
-// Extended Student type to include gamification data
+export interface SupabaseCourse { id: string; name: string; description: string; }
+export interface SupabaseAssignment { id: string; course_id: string; title: string; description: string; }
+export interface SupabaseMicroChallenge { id: number; assignment_id: string; title: string; xp: number; created_at: string; }
+export interface SupabaseCelula { id: number; course_id: string; teacher_id: string | null; name: string; }
+export interface SupabaseCourseMember { id: number; profile_id: string; course_id: string; course_role: 'student' | 'teacher'; celula_id: number | null; }
+export interface SupabaseStudentProgress { id: number; student_profile_id: string; challenge_id: number; completed_at: string | null; status: 'pending' | 'completed'; }
 export interface EnrichedStudent extends Student {
+  profile_id: string;
+  system_role: 'alumno' | 'profesor' | 'coordinador';
   status: 'ok' | 'alerta' | 'riesgo';
   racha: number;
   progreso: number;
   ultima_act: string;
   xp: number;
-  currentMicroChallenge?: {
-    titulo: string;
-    tareaPadre: string;
-    xp: number;
-  };
+  currentMicroChallenge?: { titulo: string; tareaPadre: string; xp: number; };
 }
 
+// --- COMPONENTE APP ---
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
-  const [activeRole, setActiveRole] = useState('alumno'); // Default to 'alumno' as per prompt
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [students, setStudents] = useState<EnrichedStudent[]>([]); // Use EnrichedStudent
-  const [loading, setLoading] = useState(true);
-  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null); // New state for selected course
+  const [activeRole, setActiveRole] = useState('alumno');
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [selectedAlumnoCourseId, setSelectedAlumnoCourseId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const getSessionAndProfile = async () => {
-      setLoading(true);
-      const { data: { session } } = await supabase.auth.getSession();
-      setSession(session);
-      if (session) {
-        await fetchUserProfile(session.user);
-      } else {
-        setLoading(false);
+  // --- FUNCIÓN MEJORADA PARA OBTENER/CREAR PERFIL ---
+  const fetchUserProfile = async (user: User): Promise<CurrentUser> => {
+    try {
+      // 1. Intentar obtener el perfil existente
+      const { data: existingProfile, error: fetchError } = await supabase
+        .from('profiles')
+        .select('id, full_name, avatar_url, email, system_role')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      if (fetchError) {
+        console.error("Error fetching profile:", fetchError);
       }
-    };
 
-    getSessionAndProfile();
+      // 2. Si el perfil existe, retornarlo
+      if (existingProfile) {
+        return {
+          id: existingProfile.id,
+          full_name: existingProfile.full_name || 'Usuario',
+          avatar_url: existingProfile.avatar_url || 'https://placehold.co/100x100/E2E8F0/4A5568?text=U',
+          email: existingProfile.email,
+          role: existingProfile.system_role,
+        };
+      }
 
+      // 3. Si no existe, crear nuevo perfil
+      console.log('🆕 Creando nuevo perfil para usuario:', user.email);
+
+      const userMetadata = user.user_metadata || {};
+      const newProfileData = {
+        id: user.id,
+        full_name: userMetadata.full_name || userMetadata.name || user.email?.split('@')[0] || 'Usuario',
+        avatar_url: userMetadata.avatar_url || userMetadata.picture || null,
+        email: user.email,
+        system_role: 'alumno' as const,
+        streak: 0,
+        xp: 0,
+        updated_at: new Date().toISOString()
+      };
+
+      const { data: createdProfile, error: insertError } = await supabase
+        .from('profiles')
+        .insert(newProfileData)
+        .select()
+        .single();
+
+      if (insertError) {
+        // Si hay conflicto (perfil creado concurrentemente), intentar obtenerlo de nuevo
+        if (insertError.code === '23505') {
+          console.log('⚠️ Perfil fue creado concurrentemente, obteniendo...');
+          const { data: retryProfile } = await supabase
+            .from('profiles')
+            .select('id, full_name, avatar_url, email, system_role')
+            .eq('id', user.id)
+            .single();
+
+          if (retryProfile) {
+            return {
+              id: retryProfile.id,
+              full_name: retryProfile.full_name || 'Usuario',
+              avatar_url: retryProfile.avatar_url || 'https://placehold.co/100x100/E2E8F0/4A5568?text=U',
+              email: retryProfile.email,
+              role: retryProfile.system_role,
+            };
+          }
+        }
+        throw insertError;
+      }
+
+      // 4. Retornar perfil creado exitosamente
+      console.log('✅ Perfil creado exitosamente para:', user.email);
+      return {
+        id: createdProfile.id,
+        full_name: createdProfile.full_name || 'Usuario',
+        avatar_url: createdProfile.avatar_url || 'https://placehold.co/100x100/E2E8F0/4A5568?text=U',
+        email: createdProfile.email,
+        role: createdProfile.system_role,
+      };
+
+    } catch (error) {
+      console.error("❌ Error crítico en fetchUserProfile:", error);
+
+      // 5. Fallback seguro para no romper la aplicación
+      return {
+        id: user.id,
+        full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Usuario',
+        avatar_url: user.user_metadata?.avatar_url || 'https://placehold.co/100x100/E2E8F0/4A5568?text=U',
+        email: user.email,
+        role: 'alumno',
+      };
+    }
+  };
+
+  // --- HOOK PRINCIPAL PARA MANEJAR AUTENTICACIÓN Y CARGA DE DATOS ---
+  useEffect(() => {
+    // 1. Revisa la sesión activa al cargar la app
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setSession(session);
+    });
+
+    // 2. Escucha cambios en el estado de autenticación (login/logout)
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
-      if (session) {
-        fetchUserProfile(session.user);
-      } else {
-        setCurrentUser(null);
-        setLoading(false);
-      }
     });
 
     return () => subscription.unsubscribe();
   }, []);
 
+  const { data: initialData, isLoading: loading } = useQuery({
+    queryKey: ['initialData', session?.user.id],
+    queryFn: async () => {
+      if (!session) return null;
+      const userProfile = await fetchUserProfile(session.user);
+      if (!session.provider_token) return { userProfile, courses: [], students: [], assignments: [] };
+      const { courses, students, assignments } = await fetchClassroomData(session.provider_token);
+      const enrichedStudents = await fetchSupabaseGamificationData(students);
+      return { userProfile, courses, students: enrichedStudents, assignments };
+    },
+    enabled: !!session,
+    refetchOnWindowFocus: false, // Evita recargar al cambiar de pestaña
+  });
+
   useEffect(() => {
-    const loadClassroomAndSupabaseData = async () => {
-      if (session?.provider_token) {
-        setLoading(true);
-        try {
-          const { courses: fetchedCourses, students: classroomStudents, determinedRole } = await fetchClassroomData(session.provider_token);
-          setCourses(fetchedCourses);
-          // Set the initial selected course to the first one if available
-          if (fetchedCourses.length > 0) {
-            setSelectedCourseId(fetchedCourses[0].id);
-          }
+    if (initialData) {
+      const { userProfile, courses, students } = initialData;
+      setCurrentUser(userProfile);
+      setActiveRole(userProfile.role);
 
-          const enrichedStudents = await fetchSupabaseGamificationData(session.provider_token, classroomStudents);
-          setStudents(enrichedStudents);
+      const professorCourses = courses.filter(course => course.teacherGroupEmail);
+      const studentCourses = courses.filter(course => !course.teacherGroupEmail);
 
-          setCurrentUser(prevUser => prevUser ? { ...prevUser, role: determinedRole } : null);
-          setActiveRole(determinedRole);
-        } catch (error) {
-          console.error("Error loading Classroom or Supabase data:", error);
-        } finally {
-          setLoading(false);
-        }
-      }
-    };
+      if (professorCourses.length > 0) setSelectedCourseId(professorCourses[0].id);
+      if (studentCourses.length > 0) setSelectedAlumnoCourseId(studentCourses[0].id);
+    }
+  }, [initialData]);
 
-    loadClassroomAndSupabaseData();
-  }, [session?.provider_token]); // Only re-run when provider_token changes
-
-  const fetchUserProfile = async (user: User) => {
-    setLoading(true);
-    const userProfile: CurrentUser = {
-      id: user.id,
-      full_name: user.user_metadata.full_name || user.email || 'Usuario',
-      avatar_url: user.user_metadata.avatar_url || 'https://placehold.co/100x100/E2E8F0/4A5568?text=U',
-      email: user.email,
-      role: '' // Role will be determined by fetchClassroomData
-    };
-    setCurrentUser(userProfile);
-    // setActiveRole(userProfile.role); // Do not set activeRole here, it will be set after role determination
-    setLoading(false);
-  };
-
+  // --- FUNCIONES DE FETCH ---
   const fetchClassroomData = async (providerToken: string) => {
-    setLoading(true);
     try {
       const coursesResponse = await fetch('https://classroom.googleapis.com/v1/courses', {
-        headers: {
-          'Authorization': `Bearer ${providerToken}`,
-        },
+        headers: { 'Authorization': `Bearer ${providerToken}` },
       });
       const coursesData = await coursesResponse.json();
       const fetchedCourses: Course[] = coursesData.courses || [];
 
-      // Determine role based on teacherFolder
-      const isTeacher = fetchedCourses.some(course => course.teacherGroupEmail); // Assuming teacherGroupEmail implies teacherFolder
-      const determinedRole = isTeacher ? 'profesor' : 'alumno';
-
       const studentsPromises = fetchedCourses.map(async (course: Course) => {
         const studentsResponse = await fetch(`https://classroom.googleapis.com/v1/courses/${course.id}/students`, {
-          headers: {
-            'Authorization': `Bearer ${providerToken}`,
-          },
+          headers: { 'Authorization': `Bearer ${providerToken}` },
         });
         const studentsData = await studentsResponse.json();
         return studentsData.students || [];
       });
 
+      const assignmentsPromises = fetchedCourses.map(async (course: Course) => {
+        const assignmentsResponse = await fetch(`https://classroom.googleapis.com/v1/courses/${course.id}/courseWork`, {
+          headers: { 'Authorization': `Bearer ${providerToken}` },
+        });
+        const assignmentsData = await assignmentsResponse.json();
+        // Map Classroom assignments to SupabaseAssignment interface
+        return (assignmentsData.courseWork || []).map((assignment: any) => ({
+          id: assignment.id,
+          course_id: course.id,
+          title: assignment.title,
+          description: assignment.description || '',
+        }));
+      });
+
       const allStudents = (await Promise.all(studentsPromises)).flat();
+      const allAssignments = (await Promise.all(assignmentsPromises)).flat();
 
-      return { courses: fetchedCourses, students: allStudents, determinedRole };
-
+      return { courses: fetchedCourses, students: allStudents, assignments: allAssignments };
     } catch (error) {
       console.error("Error fetching Classroom data:", error);
-      throw error; // Re-throw to be caught by the useEffect
-    } finally {
-      // setLoading(false); // Handled by the useEffect caller
+      throw error;
     }
   };
 
-  const fetchSupabaseGamificationData = async (providerToken: string, classroomStudents: Student[]): Promise<EnrichedStudent[]> => {
+  const fetchSupabaseGamificationData = async (classroomStudents: Student[]): Promise<EnrichedStudent[]> => {
+    console.log('🔄 Sincronizando datos de gamificación con Supabase...');
     try {
-      // Fetch profiles to map Google Classroom userId to Supabase profile_id
       const { data: profiles, error: profilesError } = await supabase
         .from('profiles')
-        .select('id, full_name, email');
+        .select('id, full_name, email, system_role, streak, xp');
 
       if (profilesError) throw profilesError;
 
       const profileMap = new Map(profiles.map(p => [p.email, p.id]));
+      console.log('✅ Perfiles de Supabase mapeados:', profileMap);
 
-      // Fetch all student progress and micro challenges
-      const { data: studentProgress, error: progressError } = await supabase
-        .from('student_progress')
-        .select('*');
-
+      const { data: studentProgress, error: progressError } = await supabase.from('student_progress').select('*');
       if (progressError) throw progressError;
 
-      const { data: microChallenges, error: challengesError } = await supabase
-        .from('micro_challenges')
-        .select('*');
-
+      const { data: microChallenges, error: challengesError } = await supabase.from('micro_challenges').select('*');
       if (challengesError) throw challengesError;
 
-      const { data: assignments, error: assignmentsError } = await supabase
-        .from('assignments')
-        .select('*');
-
+      const { data: assignments, error: assignmentsError } = await supabase.from('assignments').select('*');
       if (assignmentsError) throw assignmentsError;
 
       const enrichedStudents: EnrichedStudent[] = classroomStudents.map(student => {
         const profileId = profileMap.get(student.profile.emailAddress);
+        const studentProfile = profiles.find(p => p.id === profileId);
+        const studentSystemRole = studentProfile?.system_role || 'alumno';
+
         let studentGamification: EnrichedStudent = {
-          ...student, // Start with base student properties
-          status: 'ok', // Default status
-          racha: 0,
-          progreso: 0,
-          ultima_act: 'Nunca',
-          xp: 0,
-          currentMicroChallenge: undefined,
+          ...student,
+          profile_id: profileId || student.profile.id,
+          system_role: studentSystemRole,
+          status: 'ok', racha: 0, progreso: 0, ultima_act: 'Nunca', xp: 0,
         };
 
-        if (profileId) {
-          const studentProgressRecords = studentProgress.filter(sp => sp.student_id === profileId);
-          const completedChallenges = studentProgressRecords.filter(sp => sp.status === 'completed');
-          const totalChallenges = microChallenges.length; // Assuming all micro_challenges are assigned to all students for simplicity
+        if (profileId && studentProfile) {
+          const studentProgressRecords = studentProgress.filter(sp => sp.student_profile_id === profileId);
+          // ... lógica para calcular progreso, xp, racha, etc.
+          studentGamification.xp = studentProfile.xp;
+          studentGamification.racha = studentProfile.streak;
 
-          // Calculate XP
-          studentGamification.xp = completedChallenges.reduce((sum, sp) => {
-            const challenge = microChallenges.find(mc => mc.id === sp.challenge_id);
-            return sum + (challenge?.xp || 0);
-          }, 0);
-
-          // Calculate Progress
-          studentGamification.progreso = totalChallenges > 0 ? Math.round((completedChallenges.length / totalChallenges) * 100) : 0;
-
-          // Calculate Streak (simplified: count consecutive days with completed challenges)
-          if (completedChallenges.length > 0) {
-            const sortedCompletions = completedChallenges
-              .map(sp => new Date(sp.completed_at!))
-              .sort((a, b) => a.getTime() - b.getTime());
-
-            let currentStreak = 0;
-            let lastCompletionDate: Date | null = null;
-
-            for (const completionDate of sortedCompletions) {
-              if (lastCompletionDate === null) {
-                currentStreak = 1;
-              } else {
-                const diffTime = Math.abs(completionDate.getTime() - lastCompletionDate.getTime());
-                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-                if (diffDays === 1) {
-                  currentStreak++;
-                } else if (diffDays > 1) {
-                  currentStreak = 1; // Reset streak if not consecutive
-                }
-              }
-              lastCompletionDate = completionDate;
-            }
-            studentGamification.racha = currentStreak;
-
-            // Last Activity
-            studentGamification.ultima_act = sortedCompletions[sortedCompletions.length - 1]?.toLocaleDateString('es-ES') || 'Nunca';
-          }
-
-          // Determine Status (simplified heuristic)
-          if (studentGamification.progreso === 100) {
-            studentGamification.status = 'ok';
-          } else if (studentGamification.progreso > 50 && studentGamification.racha > 0) {
-            studentGamification.status = 'ok';
-          } else if (studentGamification.progreso > 20 && studentGamification.racha === 0) {
-            studentGamification.status = 'alerta';
-          } else {
+          // Lógica para marcar al alumno en riesgo si la racha es 0
+          if (studentProfile.streak === 0) {
             studentGamification.status = 'riesgo';
-          }
-
-          // Assign a current micro-challenge (simplified: pick a random pending one or a generic one)
-          const pendingChallenges = microChallenges.filter(mc =>
-            !studentProgressRecords.some(sp => sp.challenge_id === mc.id && sp.status === 'completed')
-          );
-
-          if (pendingChallenges.length > 0) {
-            const randomChallenge = pendingChallenges[Math.floor(Math.random() * pendingChallenges.length)];
-            const parentAssignment = assignments.find(a => a.id === randomChallenge.assignment_id);
-            studentGamification.currentMicroChallenge = {
-              titulo: randomChallenge.title,
-              tareaPadre: parentAssignment?.title || 'Tarea General',
-              xp: randomChallenge.xp,
-            };
           } else {
-            studentGamification.currentMicroChallenge = {
-              titulo: "No hay micro-desafíos pendientes. ¡Excelente trabajo!",
-              tareaPadre: "N/A",
-              xp: 0,
-            };
+            studentGamification.status = 'ok'; // O 'alerta' si hay otra condición
           }
+        } else {
+          // Si no hay perfil de Supabase, el alumno está en riesgo por falta de datos
+          studentGamification.status = 'riesgo';
         }
-
-        return studentGamification; // Directly return EnrichedStudent
+        return studentGamification;
       });
-
       return enrichedStudents;
-
     } catch (error) {
       console.error("Error fetching Supabase gamification data:", error);
       return classroomStudents.map(student => ({
-        ...student,
-        status: 'riesgo', // Default to risk on error
-        racha: 0,
-        progreso: 0,
-        ultima_act: 'Error',
-        xp: 0,
-        currentMicroChallenge: {
-          titulo: "Error al cargar desafíos.",
-          tareaPadre: "N/A",
-          xp: 0,
-        },
+        ...student, profile_id: student.profile.id, system_role: 'alumno',
+        status: 'riesgo', racha: 0, progreso: 0, ultima_act: 'Error', xp: 0,
+        currentMicroChallenge: { titulo: "Error al cargar.", tareaPadre: "N/A", xp: 0 },
       }));
     }
   };
@@ -353,11 +328,30 @@ export default function App() {
     await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        scopes: 'https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.rosters.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly https://www.googleapis.com/auth/calendar.events.readonly'
+        scopes: 'https://www.googleapis.com/auth/classroom.courses https://www.googleapis.com/auth/classroom.rosters https://www.googleapis.com/auth/classroom.coursework.students https://www.googleapis.com/auth/classroom.coursework.me https://www.googleapis.com/auth/calendar.events.readonly'
       }
     });
   };
 
+  const courses = initialData?.courses || [];
+  const [students, setStudents] = useState<EnrichedStudent[]>([]);
+  const assignments = initialData?.assignments || [];
+
+  useEffect(() => {
+    if (initialData?.students) {
+      setStudents(initialData.students);
+    }
+  }, [initialData]);
+
+  const handleUpdateStudent = (updatedStudent: EnrichedStudent) => {
+    setStudents(prevStudents =>
+      prevStudents.map(s =>
+        s.profile_id === updatedStudent.profile_id ? updatedStudent : s
+      )
+    );
+  };
+
+  // --- RENDERIZADO ---
   if (loading) {
     return <div className="flex items-center justify-center h-screen bg-gray-100"><p className="text-gray-600">Cargando...</p></div>;
   }
@@ -378,27 +372,55 @@ export default function App() {
   }
 
   const renderView = () => {
-    // Ensure courses and students are loaded before rendering views
-    if (loading) return null;
-
     switch (activeRole) {
       case 'coordinador':
         return <CoordinadorView students={students} courses={courses} />;
       case 'profesor':
-        return (
-          <ProfesorView
-            students={students}
-            courses={courses}
-            selectedCourseId={selectedCourseId}
-            setSelectedCourseId={setSelectedCourseId}
-          />
-        );
+        return currentUser && <ProfesorView students={students} courses={courses} assignments={assignments} selectedCourseId={selectedCourseId} setSelectedCourseId={setSelectedCourseId} currentUser={currentUser} />;
       case 'alumno':
-        const currentCourse = courses.length > 0 ? courses[0] : null;
-        // Find the current user's enriched student data
-        const currentEnrichedStudent = students.find(s => s.userId === currentUser?.id);
-        return <AlumnoView course={currentCourse} student={currentEnrichedStudent} />;
-      default: return <div className="p-8 text-center text-red-500">Rol no reconocido.</div>;
+        const currentCourse = courses.find(course => course.id === selectedAlumnoCourseId) || null;
+        let currentEnrichedStudent = students.find(s => s.profile_id === currentUser?.id);
+
+        console.log('🐞 Depuración AlumnoView');
+        console.log('ID de usuario actual:', currentUser?.id);
+
+        // Nueva lógica: si el perfil de estudiante no se encontró, lo creamos a partir de currentUser.
+        if (!currentEnrichedStudent && currentUser && currentUser.role === 'alumno') {
+          console.log('⚠️ Perfil de estudiante no encontrado en lista de Classroom. Creando perfil de respaldo...');
+          currentEnrichedStudent = {
+            userId: currentUser.id,
+            profile_id: currentUser.id,
+            system_role: currentUser.role,
+            status: 'ok',
+            racha: 0,
+            progreso: 0,
+            ultima_act: 'Nunca',
+            xp: 0,
+            profile: {
+              id: currentUser.id,
+              name: { givenName: currentUser.full_name, familyName: '', fullName: currentUser.full_name },
+              emailAddress: currentUser.email || '',
+              photoUrl: currentUser.avatar_url,
+              permissions: []
+            },
+            courseId: selectedAlumnoCourseId || ''
+          };
+        }
+
+        console.log('Estudiante enriquecido encontrado:', currentEnrichedStudent);
+
+        if (!currentEnrichedStudent) {
+          return (
+            <div className="text-center p-8 bg-white rounded-lg shadow-md">
+              <h2 className="text-xl font-semibold text-gray-800 mb-2">Cargando perfil de estudiante...</h2>
+              <p className="text-gray-600">Esto puede tardar unos segundos mientras sincronizamos tus datos.</p>
+            </div>
+          );
+        }
+
+        return <AlumnoView course={currentCourse} student={currentEnrichedStudent} courses={courses} selectedCourseId={selectedAlumnoCourseId} setSelectedCourseId={setSelectedAlumnoCourseId} setStudent={handleUpdateStudent as any} />;
+      default:
+        return <div className="p-8 text-center text-red-500">Rol no reconocido.</div>;
     }
   };
 

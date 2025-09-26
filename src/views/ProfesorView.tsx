@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Users,
   AlertTriangle,
@@ -11,39 +11,102 @@ import {
   Zap,
 } from 'lucide-react';
 import { generateMicroChallenges } from '../lib/geminiClient';
-import { Course, EnrichedStudent } from '../App'; // Import Course and EnrichedStudent interfaces
+import { supabase } from '../lib/supabaseClient';
+import { Course, EnrichedStudent, SupabaseAssignment } from '../App';
+
+interface Challenge {
+  day: number;
+  title: string;
+  xp: number;
+  description: string;
+}
 
 interface ProfesorViewProps {
   students: EnrichedStudent[];
   courses: Course[];
+  assignments: SupabaseAssignment[];
   selectedCourseId: string | null;
   setSelectedCourseId: React.Dispatch<React.SetStateAction<string | null>>;
+  currentUser: { id: string };
 }
 
-const ProfesorView: React.FC<ProfesorViewProps> = ({ students, courses, selectedCourseId, setSelectedCourseId }) => {
-  const [selectedTask, setSelectedTask] = useState('tarea_final');
+const ProfesorView: React.FC<ProfesorViewProps> = ({ students, courses, assignments, selectedCourseId, setSelectedCourseId, currentUser }) => {
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [generatedChallenges, setGeneratedChallenges] = useState<Array<{ titulo: string; xp: number }>>([]);
+  const [generatedChallenges, setGeneratedChallenges] = useState<Challenge[]>([]);
+  const [editingChallenges, setEditingChallenges] = useState<Challenge[]>([]);
 
   // Filter students based on selected course
   const filteredStudents = selectedCourseId
     ? students.filter(student => student.courseId === selectedCourseId)
     : students;
 
+  // Filter assignments based on selected course
+  const filteredAssignments = selectedCourseId
+    ? assignments.filter(assignment => assignment.course_id === selectedCourseId)
+    : assignments;
+
   // Get the selected course name for the dashboard title
   const selectedCourse = courses.find(course => course.id === selectedCourseId);
   const cellName = selectedCourse ? selectedCourse.name : 'Todas las Clases';
 
+  // Set initial selected assignment if available
+  useEffect(() => {
+    if (selectedCourseId && filteredAssignments.length > 0 && !selectedAssignmentId) {
+      setSelectedAssignmentId(filteredAssignments[0].id);
+    } else if (!selectedCourseId || filteredAssignments.length === 0) {
+      setSelectedAssignmentId(null);
+    }
+  }, [selectedCourseId, filteredAssignments, selectedAssignmentId]);
+
   const handleGenerateChallenges = async () => {
     setIsGenerating(true);
     setGeneratedChallenges([]);
-    const taskDetails = {
-      title: '[M3] Tarea Final: Plan de Marketing',
-      description: 'Crear un plan de marketing completo para una ONG ficticia, incluyendo análisis de mercado, público objetivo, estrategias de contenido y presupuesto.'
-    };
-    const challenges = await generateMicroChallenges(taskDetails.title, taskDetails.description);
-    setGeneratedChallenges(challenges);
+    const selectedAssignment = filteredAssignments.find(a => a.id === selectedAssignmentId);
+
+    if (selectedAssignment) {
+      const challengesResponse = await generateMicroChallenges(selectedAssignment.title, selectedAssignment.description);
+      const challenges: Challenge[] = challengesResponse.map((c: any, index: number) => ({
+        day: index + 1,
+        title: c.titulo,
+        xp: c.xp,
+        description: '',
+      }));
+      setGeneratedChallenges(challenges);
+      setEditingChallenges(challenges);
+    } else {
+      console.warn("No assignment selected for generating challenges.");
+    }
     setIsGenerating(false);
+  };
+
+  const handleSaveAndPublish = async () => {
+    const { data: decomposition, error } = await supabase
+      .from('assignment_decompositions')
+      .insert({
+        assignment_id: selectedAssignmentId,
+        teacher_id: currentUser.id,
+        decomposition_data: editingChallenges,
+        status: 'active'
+      })
+      .select();
+
+    if (error) {
+      console.error('Error saving decomposition:', error);
+      return;
+    }
+
+    for (const challenge of editingChallenges) {
+      await supabase.from('micro_challenges').insert({
+        decomposition_id: decomposition[0].id,
+        assignment_id: selectedAssignmentId,
+        title: challenge.title,
+        xp_value: challenge.xp,
+        day_number: challenge.day,
+        status: 'active',
+      });
+    }
+    setEditingChallenges([]);
   };
 
   // Calculate stats based on the filtered students
@@ -75,6 +138,9 @@ const ProfesorView: React.FC<ProfesorViewProps> = ({ students, courses, selected
             </option>
           ))}
         </select>
+        {courses.length === 0 && (
+          <p className="text-sm text-red-500 mt-2">No se encontraron clases. Asegúrate de que tu cuenta de Google Classroom esté conectada y tenga clases disponibles.</p>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -141,9 +207,14 @@ const ProfesorView: React.FC<ProfesorViewProps> = ({ students, courses, selected
                 </td>
                 <td className="py-3 px-6">{alumno.ultima_act}</td>
                 <td className="py-3 px-6">
-                  <button className="text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1">
+                  <a
+                    href={`https://classroom.google.com/u/0/c/${alumno.courseId}/p/${alumno.userId}/student`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1"
+                  >
                     Ver Perfil <ChevronRight size={16} />
-                  </button>
+                  </a>
                 </td>
               </tr>
             ))}
@@ -159,32 +230,57 @@ const ProfesorView: React.FC<ProfesorViewProps> = ({ students, courses, selected
           Selecciona una tarea grande de Google Classroom y nuestra IA la desglosará en micro-desafíos diarios para tus alumnos.
         </p>
         <div className="flex flex-col md:flex-row gap-4">
+          <label htmlFor="assignment-select" className="sr-only">Seleccionar Tarea:</label>
           <select
+            id="assignment-select"
             className="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500"
-            value={selectedTask}
-            onChange={(e) => setSelectedTask(e.target.value)}
+            value={selectedAssignmentId || ''}
+            onChange={(e) => setSelectedAssignmentId(e.target.value)}
+            disabled={!selectedCourseId || filteredAssignments.length === 0}
           >
-            <option value="tarea_final">[M3] Tarea Final: Plan de Marketing</option>
-            <option value="tarea_2">[M2] Análisis de Competencia</option>
-            <option value="tarea_1">[M1] Introducción al Marketing Digital</option>
+            <option value="">
+              {selectedCourseId ? (filteredAssignments.length > 0 ? 'Seleccionar Tarea' : 'No hay tareas para esta clase') : 'Selecciona una clase primero'}
+            </option>
+            {filteredAssignments.map(assignment => (
+              <option key={assignment.id} value={assignment.id}>
+                {assignment.title}
+              </option>
+            ))}
           </select>
           <button
             onClick={handleGenerateChallenges}
-            disabled={isGenerating}
+            disabled={isGenerating || !selectedAssignmentId}
             className="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors flex items-center justify-center gap-2 disabled:bg-gray-400"
           >
             {isGenerating ? 'Generando...' : 'Generar Desafíos'} <Target size={20} />
           </button>
         </div>
 
-        {generatedChallenges.length > 0 && (
-          <div className="mt-6 border-t pt-4">
-            <h4 className="font-semibold mb-2 text-gray-700">Desafíos Sugeridos:</h4>
-            <ul className="list-disc list-inside space-y-2 text-sm text-gray-600">
-              {generatedChallenges.map((challenge, index) => (
-                <li key={index}>{challenge.titulo} ({challenge.xp} XP)</li>
-              ))}
-            </ul>
+        {editingChallenges.length > 0 && (
+          <div className="editor-modal mt-6 p-4 border rounded-lg">
+            <h3 className="text-xl font-bold mb-4">Previsualización de Micro-Desafíos</h3>
+            {editingChallenges.map((challenge, index) => (
+              <div key={index} className="challenge-card mb-4 p-2 border rounded">
+                <h4 className="font-bold">Día {challenge.day}: {challenge.title}</h4>
+                <p>{challenge.description}</p>
+                <input
+                  value={challenge.title}
+                  onChange={(e) => {
+                    const newChallenges = [...editingChallenges];
+                    newChallenges[index].title = e.target.value;
+                    setEditingChallenges(newChallenges);
+                  }}
+                  className="border p-1 w-full mt-2"
+                />
+                <button onClick={() => {
+                  const newChallenges = editingChallenges.filter((_, i) => i !== index);
+                  setEditingChallenges(newChallenges);
+                }} className="text-red-500 mt-2">Eliminar</button>
+              </div>
+            ))}
+            <button onClick={handleSaveAndPublish} className="bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700">
+              Publicar para Alumnos
+            </button>
           </div>
         )}
       </div>

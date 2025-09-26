@@ -9,12 +9,14 @@ interface RoleTabsProps {
 const RoleTabs: React.FC<RoleTabsProps> = ({ activeRole, setActiveRole, userRole }) => {
   let visibleRoles: string[] = [];
 
-  if (userRole === 'profesor') {
-    visibleRoles = ['coordinador', 'profesor']; // Professor can see both
+  if (userRole === 'coordinador') {
+    visibleRoles = ['coordinador', 'profesor', 'alumno']; // Coordinator can see all
+  } else if (userRole === 'profesor') {
+    visibleRoles = ['profesor']; // Professor only sees professor tab
   } else if (userRole === 'alumno') {
-    visibleRoles = ['alumno'];
+    visibleRoles = ['alumno']; // Student only sees student tab
   } else {
-    visibleRoles = ['alumno']; // Default to alumno if role is not recognized
+    visibleRoles = []; // No tabs if role is not recognized or empty
   }
 
   return (
